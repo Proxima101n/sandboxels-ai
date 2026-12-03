@@ -28,6 +28,7 @@
   var PROVIDERS = [
     { id: "groq", label: "Groq", baseURL: "https://api.groq.com/openai/v1" },
     { id: "openrouter", label: "OpenRouter", baseURL: "https://openrouter.ai/api/v1" },
+    { id: "google", label: "Google AI Studio", baseURL: "https://generativelanguage.googleapis.com/v1beta/openai" },
     { id: "openai", label: "OpenAI", baseURL: "https://api.openai.com/v1" },
     { id: "mistral", label: "Mistral", baseURL: "https://api.mistral.ai/v1" },
     { id: "together", label: "Together AI", baseURL: "https://api.together.xyz/v1" },
@@ -45,7 +46,7 @@
   };
 
   // Models that clearly are not chat models. "guard" also covers "safeguard".
-  var NON_CHAT_MODEL = /(whisper|tts|guard|embed|moderation|rerank|transcribe|speech|dall-?e|stable-diffusion|sdxl|flux)/i;
+  var NON_CHAT_MODEL = /(whisper|tts|guard|embed|moderation|rerank|transcribe|speech|dall-?e|stable-diffusion|sdxl|flux|imagen|veo|aqa|robotics)/i;
 
   var FACE_SVG =
     '<svg class="sbai-face" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true">' +
@@ -1267,6 +1268,9 @@
               : item && (item.id || item.name || item.model);
           if (typeof id !== "string") continue;
           id = id.trim();
+          // Gemini's OpenAI-compatible endpoint lists "models/gemini-…";
+          // the chat API expects the bare model id.
+          if (form.provider === "google") id = id.replace(/^models\//i, "");
           if (!id || seen[id]) continue;
           if (NON_CHAT_MODEL.test(id)) continue; // whisper / tts / guard / non-chat
           seen[id] = true;
@@ -2085,7 +2089,7 @@
   // ---------------------------------------------------------------------------
 
   window.SandboxelsAI = {
-    version: "0.5.0",
+    version: "0.5.1",
     name: ASSISTANT_NAME,
     open: openPanel,
     close: closePanel,
