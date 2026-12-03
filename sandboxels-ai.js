@@ -24,7 +24,7 @@
   var FAB_POS_KEY = "sandboxelsAI.fabPos.v1";
   var HOST_ID = "sandboxels-ai-root";
   var ASSISTANT_NAME = "AI";
-  var VERSION = "0.6.0";
+  var VERSION = "0.7.0";
 
   var PROVIDERS = [
     { id: "groq", label: "Groq", baseURL: "https://api.groq.com/openai/v1" },
@@ -270,7 +270,7 @@
     ui.thinkingHint = root.querySelector("[data-role='thinking-hint']");
     ui.versionEl = root.querySelector("[data-role='version']");
 
-    if (ui.versionEl) ui.versionEl.textContent = "Mod v" + VERSION + " · Google AI Studio · thinking controls";
+    if (ui.versionEl) ui.versionEl.textContent = "Mod v" + VERSION + " · natural replies · hidden tool activity";
 
     fillProviderOptions();
     syncFormFromSettings();
@@ -306,9 +306,6 @@
       if (event.detail === 0) openPanel(); // keyboard activation
     });
     ui.fab.addEventListener("pointerdown", onFabPointerDown);
-    ui.fab.addEventListener("pointermove", onFabPointerMove);
-    ui.fab.addEventListener("pointerup", onFabPointerUp);
-    ui.fab.addEventListener("pointercancel", onFabPointerUp);
 
     ui.shadow.addEventListener("click", function (event) {
       var target = event.target;
@@ -396,9 +393,6 @@
   function wireDrag() {
     // The window moves only by its little top bar.
     ui.dragbar.addEventListener("pointerdown", onDragStart);
-    ui.dragbar.addEventListener("pointermove", onDragMove);
-    ui.dragbar.addEventListener("pointerup", onDragEnd);
-    ui.dragbar.addEventListener("pointercancel", onDragEnd);
     ui.dragbar.addEventListener("dblclick", resetPanelPosition);
 
     window.addEventListener("resize", function () {
@@ -413,6 +407,8 @@
 
   function onDragStart(event) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
 
     var rect = ui.panel.getBoundingClientRect();
     drag = {
@@ -427,16 +423,17 @@
     ui.panel.style.bottom = "auto";
     ui.panel.classList.add("is-dragging");
 
-    try {
-      ui.dragbar.setPointerCapture(event.pointerId);
-    } catch (e) {
-      /* older browsers */
-    }
-    event.preventDefault();
+    // Track on window, not on the tiny bar: the pointer will leave the bar
+    // almost immediately on a phone, which used to stop the drag early.
+    window.addEventListener("pointermove", onDragMove, { passive: false });
+    window.addEventListener("pointerup", onDragEnd);
+    window.addEventListener("pointercancel", onDragEnd);
   }
 
   function onDragMove(event) {
     if (!drag || event.pointerId !== drag.id) return;
+    event.preventDefault();
+    event.stopPropagation();
     setPanelPos(event.clientX - drag.dx, event.clientY - drag.dy, false);
   }
 
@@ -444,11 +441,9 @@
     if (!drag || (event.pointerId !== undefined && event.pointerId !== drag.id)) return;
     drag = null;
     ui.panel.classList.remove("is-dragging");
-    try {
-      ui.dragbar.releasePointerCapture(event.pointerId);
-    } catch (e) {
-      /* ignore */
-    }
+    window.removeEventListener("pointermove", onDragMove);
+    window.removeEventListener("pointerup", onDragEnd);
+    window.removeEventListener("pointercancel", onDragEnd);
     safeSet(
       POS_KEY,
       JSON.stringify({
@@ -462,6 +457,8 @@
 
   function onFabPointerDown(event) {
     if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
     var rect = ui.fab.getBoundingClientRect();
     fabDrag = {
       id: event.pointerId,
@@ -471,15 +468,15 @@
       dy: event.clientY - rect.top,
       moved: false
     };
-    try {
-      ui.fab.setPointerCapture(event.pointerId);
-    } catch (e) {
-      /* ignore */
-    }
+    window.addEventListener("pointermove", onFabPointerMove, { passive: false });
+    window.addEventListener("pointerup", onFabPointerUp);
+    window.addEventListener("pointercancel", onFabPointerUp);
   }
 
   function onFabPointerMove(event) {
     if (!fabDrag || event.pointerId !== fabDrag.id) return;
+    event.preventDefault();
+    event.stopPropagation();
     var movedX = Math.abs(event.clientX - fabDrag.startX);
     var movedY = Math.abs(event.clientY - fabDrag.startY);
     if (!fabDrag.moved && movedX < 6 && movedY < 6) return;
@@ -488,19 +485,18 @@
       ui.fab.classList.add("is-dragging");
     }
     setFabPos(event.clientX - fabDrag.dx, event.clientY - fabDrag.dy, false);
-    event.preventDefault();
   }
 
   function onFabPointerUp(event) {
     if (!fabDrag || event.pointerId !== fabDrag.id) return;
+    event.preventDefault();
+    event.stopPropagation();
     var moved = fabDrag.moved;
     fabDrag = null;
     ui.fab.classList.remove("is-dragging");
-    try {
-      ui.fab.releasePointerCapture(event.pointerId);
-    } catch (e) {
-      /* ignore */
-    }
+    window.removeEventListener("pointermove", onFabPointerMove);
+    window.removeEventListener("pointerup", onFabPointerUp);
+    window.removeEventListener("pointercancel", onFabPointerUp);
 
     suppressFabClick = true;
     setTimeout(function () {
@@ -669,8 +665,63 @@
     return record;
   }
 
-  function addToolMessage(text) {
-    return addMessage("tool", text);
+  function reducedMotion() {
+    try {
+      return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  // The API call is non-streaming; this reveals the finished reply smoothly so
+  // it doesn't pop in as one giant block.
+  function addStreamedMessage(role, text) {
+    var full = String(text == null ? "" : text);
+    if (role !== "assistant" || reducedMotion() || full.length < 2) {
+      return Promise.resolve(addMessage(role, full));
+    }
+
+    var record = { role: role, text: full };
+    messages.push(record);
+
+    var bubble = document.createElement("div");
+    bubble.className = "sbai-msg sbai-" + role + " is-streaming";
+    bubble.setAttribute("data-role-label", ASSISTANT_NAME);
+    ui.messagesEl.appendChild(bubble);
+    scrollMessages();
+
+    return new Promise(function (resolve) {
+      var shown = 0;
+      // Finish in roughly 1.2 seconds regardless of reply length.
+      var chunk = Math.max(1, Math.ceil(full.length / 75));
+      var timer = null;
+      var done = false;
+
+      function finish() {
+        if (done) return;
+        done = true;
+        if (timer) clearInterval(timer);
+        bubble.classList.remove("is-streaming");
+        bubble.textContent = full;
+        scrollMessages();
+        resolve(record);
+      }
+
+      function step() {
+        if (agent.aborted) {
+          finish();
+          return;
+        }
+        shown = Math.min(full.length, shown + chunk);
+        bubble.textContent = full.slice(0, shown);
+        scrollMessages();
+        if (shown >= full.length) finish();
+      }
+
+      bubble._finishStream = finish;
+      timer = setInterval(step, 16);
+      step();
+    });
   }
 
   function addErrorMessage(text) {
@@ -784,22 +835,6 @@
     return JSON.parse(String(raw));
   }
 
-  function compactArgs(args) {
-    var text;
-    try {
-      text = JSON.stringify(args);
-    } catch (e) {
-      text = String(args);
-    }
-    if (!text || text === "{}") return "";
-    return text.length > 160 ? text.slice(0, 157) + "…" : text;
-  }
-
-  function previewResult(text, max) {
-    var one = String(text == null ? "" : text).replace(/\s*\n+\s*/g, " | ");
-    return one.length > max ? one.slice(0, max - 1) + "…" : one;
-  }
-
   function systemPrompt() {
     var w = gridW();
     var h = gridH();
@@ -826,7 +861,13 @@
       "- Respect the limit of " + settings.maxToolCalls + " tool calls for this request. Do not repeat a failing call.",
       "- If a tool returns an Error, adapt or try a different position/element.",
       "- If the canvas already has content and the user asks for a change, inspect with get_stats/get_region before editing.",
-      "- When finished, reply in one short paragraph: what you built and where. No tables."
+      "",
+      "VOICE — how to talk when you are done:",
+      "- Reply like a person describing a scene, not a console log.",
+      "- Do NOT list coordinates, pixel counts, element ids, tool names, or every action you took.",
+      "- Say what it looks like: \"I built a small volcano with a lava pool and pine trees around it,\" not \"placed rock at (14,32), filled lava 8x4.\"",
+      "- Mention exact numbers only if the user asks for them, or if a failure matters.",
+      "- Keep it to one short paragraph. No tables, no bullet lists."
     ].join("\n");
   }
 
@@ -946,7 +987,10 @@
         var text = contentToText(message.content);
         var calls = normalizeToolCalls(message.tool_calls);
 
-        if (text) addMessage("assistant", text);
+        // Text that comes with tool calls is just a progress note; let it type
+        // in the background while the tools run. The final answer is awaited
+        // below so the turn ends after it has finished appearing.
+        if (text && calls.length) addStreamedMessage("assistant", text);
 
         var assistantEntry = { role: "assistant", content: text || null };
         if (calls.length) {
@@ -972,6 +1016,8 @@
 
         if (!calls.length) {
           finalText = text || "Done.";
+          if (text) await addStreamedMessage("assistant", text);
+          else addMessage("assistant", finalText);
           break;
         }
 
@@ -1006,11 +1052,6 @@
             result = runTool(call.name, args);
           }
 
-          addToolMessage(
-            "→ " + call.name + (compactArgs(args) ? " " + compactArgs(args) : "") +
-              "\n" + previewResult(result, 300)
-          );
-
           turn.push({ role: "tool", tool_call_id: call.id, content: result });
         }
 
@@ -1019,7 +1060,7 @@
           break;
         }
 
-        showWorking("Thinking… (" + agent.toolCalls + "/" + maxCalls + " tools)");
+        showWorking("Building… (" + agent.toolCalls + "/" + maxCalls + " actions)");
       }
 
       if (!finalText && !limitHit) {
@@ -2189,7 +2230,6 @@
       return { state: connection.state, label: connection.label, detail: connection.detail };
     },
     addMessage: addMessage,
-    addToolMessage: addToolMessage,
     addErrorMessage: addErrorMessage,
     showToast: showToast,
     refreshModels: fetchModels,
@@ -2255,11 +2295,12 @@
     "  clip-path: polygon(0 6px,3px 6px,3px 3px,6px 3px,6px 0,calc(100% - 6px) 0,calc(100% - 6px) 3px,calc(100% - 3px) 3px,calc(100% - 3px) 6px,100% 6px,100% calc(100% - 6px),calc(100% - 3px) calc(100% - 6px),calc(100% - 3px) calc(100% - 3px),calc(100% - 6px) calc(100% - 3px),calc(100% - 6px) 100%,6px 100%,6px calc(100% - 3px),3px calc(100% - 3px),3px calc(100% - 6px),0 calc(100% - 6px));",
     "  pointer-events: auto; transition: transform .12s ease, filter .12s ease;",
     "  filter: drop-shadow(0 6px 10px rgba(0,0,0,.65));",
-    "  touch-action: none; cursor: grab;",
+    "  touch-action: none; cursor: grab; will-change: left, top;",
+    "  user-select: none; -webkit-user-select: none;",
     "}",
     ".sbai-fab:hover { filter: drop-shadow(0 6px 10px rgba(0,0,0,.65)) brightness(1.18); transform: translateY(-2px); }",
     ".sbai-fab:active { transform: scale(.95); }",
-    ".sbai-fab.is-dragging { transition: none; transform: none; cursor: grabbing; }",
+    ".sbai-fab.is-dragging { transition: none; transform: none; cursor: grabbing; filter: drop-shadow(0 3px 5px rgba(0,0,0,.6)); }",
     ".sbai-fab .sbai-face { width: 34px; height: 34px; }",
     ".sbai-fab-label { font-size: 7px; line-height: 1; color: #d9c98d; }",
 
@@ -2279,12 +2320,12 @@
     ".sbai-panel.is-dragging { animation: none; }",
 
     ".sbai-dragbar {",
-    "  flex: none; height: 20px; display: flex; align-items: center; justify-content: center;",
+    "  flex: none; height: 26px; display: flex; align-items: center; justify-content: center;",
     "  background: #181818; border-bottom: 1px solid #3a3a3a;",
     "  cursor: grab; user-select: none; touch-action: none;",
     "}",
     ".sbai-dragbar::before {",
-    "  content: ''; width: 34px; height: 6px;",
+    "  content: ''; width: 48px; height: 8px;",
     "  background: repeating-linear-gradient(90deg, #5d5d5d 0 3px, transparent 3px 6px);",
     "}",
     ".sbai-dragbar:hover::before { background: repeating-linear-gradient(90deg, #8a8a8a 0 3px, transparent 3px 6px); }",
@@ -2387,6 +2428,7 @@
     "}",
     ".sbai-user[data-role-label]::before { color: #b9ad68; }",
     ".sbai-working { color: #e8c27a; animation: sbai-pulse 1s steps(2) infinite; }",
+    ".sbai-msg.is-streaming::after { content: '▌'; margin-left: 2px; color: #e6c66a; animation: sbai-pulse .7s steps(2) infinite; }",
 
     /* ---- Composer ---- */
     ".sbai-composer {",
