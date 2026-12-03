@@ -24,6 +24,7 @@
   var FAB_POS_KEY = "sandboxelsAI.fabPos.v1";
   var HOST_ID = "sandboxels-ai-root";
   var ASSISTANT_NAME = "AI";
+  var VERSION = "0.6.0";
 
   var PROVIDERS = [
     { id: "groq", label: "Groq", baseURL: "https://api.groq.com/openai/v1" },
@@ -42,11 +43,19 @@
     apiKey: "",
     model: "",
     maxToolCalls: 20,
-    sessionOnlyKey: true
+    sessionOnlyKey: true,
+    thinking: false,
+    thinkingLevel: 2
   };
 
   // Models that clearly are not chat models. "guard" also covers "safeguard".
   var NON_CHAT_MODEL = /(whisper|tts|guard|embed|moderation|rerank|transcribe|speech|dall-?e|stable-diffusion|sdxl|flux|imagen|veo|aqa|robotics)/i;
+
+  // Providers whose OpenAI-compatible API understands a reasoning control.
+  var THINKING_PROVIDERS = { google: true, openai: true, openrouter: true, groq: true, custom: true };
+  // Index 0 is unused; the slider goes 1..3.
+  var THINKING_EFFORTS = ["", "low", "medium", "high"];
+  var THINKING_LABELS = ["", "Low · ~1k tokens", "Medium · ~8k tokens", "High · ~24k tokens"];
 
   var FACE_SVG =
     '<svg class="sbai-face" viewBox="0 0 8 8" shape-rendering="crispEdges" aria-hidden="true">' +
@@ -139,6 +148,8 @@
     s.model = typeof loaded.model === "string" ? loaded.model : DEFAULTS.model;
     s.maxToolCalls = clampInt(loaded.maxToolCalls, 1, 200, DEFAULTS.maxToolCalls);
     s.sessionOnlyKey = loaded.sessionOnlyKey !== false; // default true if absent
+    s.thinking = loaded.thinking === true;
+    s.thinkingLevel = clampInt(loaded.thinkingLevel, 1, 3, DEFAULTS.thinkingLevel);
 
     // A "session only" key must never survive a reload, even if an older
     // version of the mod wrote one to storage.
@@ -252,6 +263,14 @@
     ui.sessionOnlyInput = root.querySelector("[data-setting='sessionOnlyKey']");
     ui.modelSelect = root.querySelector("[data-setting='model']");
     ui.maxToolCallsInput = root.querySelector("[data-setting='maxToolCalls']");
+    ui.thinkingBlock = root.querySelector("[data-role='thinking-block']");
+    ui.thinkingInput = root.querySelector("[data-setting='thinking']");
+    ui.thinkingLevelInput = root.querySelector("[data-setting='thinkingLevel']");
+    ui.thinkingValue = root.querySelector("[data-role='thinking-value']");
+    ui.thinkingHint = root.querySelector("[data-role='thinking-hint']");
+    ui.versionEl = root.querySelector("[data-role='version']");
+
+    if (ui.versionEl) ui.versionEl.textContent = "Mod v" + VERSION + " · Google AI Studio · thinking controls";
 
     fillProviderOptions();
     syncFormFromSettings();
@@ -332,6 +351,7 @@
       }
       clearModelSelect("— refresh to load models —");
       updateKeyHint();
+      updateThinkingUi();
       updateConnection(
         ui.apiKeyInput.value.trim() ? "ready" : "offline",
         ui.apiKeyInput.value.trim() ? "ready" : "connect",
@@ -341,6 +361,9 @@
     });
 
     ui.sessionOnlyInput.addEventListener("change", updateKeyHint);
+    ui.thinkingInput.addEventListener("change", updateThinkingUi);
+    ui.thinkingLevelInput.addEventListener("input", updateThinkingUi);
+    ui.thinkingLevelInput.addEventListener("change", updateThinkingUi);
     ui.modelSelect.addEventListener("change", function () {
       ui.modelSelect.setAttribute("data-chosen", "1");
     });
@@ -746,7 +769,10 @@
       out.push({
         id: call.id || "call_" + Date.now() + "_" + i,
         name: name,
-        arguments: fn.arguments !== undefined ? fn.arguments : call.arguments
+        arguments: fn.arguments !== undefined ? fn.arguments : call.arguments,
+        // Gemini 3+ requires its encrypted thought signature to be sent back
+        // with the exact tool call that produced it, or the next request 400s.
+        extraContent: call.extra_content || null
       });
     }
     return out;
@@ -804,6 +830,13 @@
     ].join("\n");
   }
 
+  function isGoogleEndpoint() {
+    return (
+      settings.provider === "google" ||
+      /(^|\.)googleapis\.com/i.test(settings.baseURL || "")
+    );
+  }
+
   function requestCompletion(apiMessages, signal) {
     var base = normalizeBaseURL(settings.baseURL);
     var url = base + "/chat/completions";
@@ -824,6 +857,15 @@
       tool_choice: "auto",
       stream: false
     };
+
+    if (settings.thinking && supportsThinking(settings.provider)) {
+      var effort = THINKING_EFFORTS[clampInt(settings.thinkingLevel, 1, 3, DEFAULTS.thinkingLevel)];
+      if (settings.provider === "openrouter") {
+        body.reasoning = { effort: effort };
+      } else {
+        body.reasoning_effort = effort;
+      }
+    }
 
     return fetch(url, {
       method: "POST",
@@ -908,12 +950,22 @@
 
         var assistantEntry = { role: "assistant", content: text || null };
         if (calls.length) {
-          assistantEntry.tool_calls = calls.map(function (call) {
-            return {
+          assistantEntry.tool_calls = calls.map(function (call, index) {
+            var entry = {
               id: call.id,
               type: "function",
               function: { name: call.name, arguments: typeof call.arguments === "string" ? call.arguments : JSON.stringify(call.arguments || {}) }
             };
+            if (isGoogleEndpoint()) {
+              var extra = call.extraContent;
+              if (!extra && index === 0) {
+                // Official escape hatch from Google: lets history without a
+                // signature pass instead of failing the whole request.
+                extra = { google: { thought_signature: "skip_thought_signature_validator" } };
+              }
+              if (extra) entry.extra_content = extra;
+            }
+            return entry;
           });
         }
         turn.push(assistantEntry);
@@ -1055,6 +1107,8 @@
     ui.apiKeyInput.value = settings.apiKey;
     ui.sessionOnlyInput.checked = !!settings.sessionOnlyKey;
     ui.maxToolCallsInput.value = settings.maxToolCalls;
+    ui.thinkingInput.checked = !!settings.thinking;
+    ui.thinkingLevelInput.value = clampInt(settings.thinkingLevel, 1, 3, DEFAULTS.thinkingLevel);
 
     clearModelSelect("— refresh to load models —");
     if (settings.model) {
@@ -1062,6 +1116,7 @@
       ui.modelSelect.value = settings.model;
     }
     updateKeyHint();
+    updateThinkingUi();
     setModelStatus(
       settings.model
         ? "Selected: " + settings.model
@@ -1105,6 +1160,28 @@
     }
   }
 
+  function supportsThinking(provider) {
+    return !!THINKING_PROVIDERS[provider];
+  }
+
+  function updateThinkingUi() {
+    if (!ui.thinkingBlock) return;
+    var provider = ui.providerSelect.value || settings.provider;
+    var supported = supportsThinking(provider);
+    ui.thinkingBlock.hidden = !supported;
+    if (!supported) return;
+
+    var level = clampInt(ui.thinkingLevelInput.value, 1, 3, DEFAULTS.thinkingLevel);
+    ui.thinkingValue.textContent = THINKING_LABELS[level];
+    var on = !!ui.thinkingInput.checked;
+    ui.thinkingLevelInput.disabled = !on;
+    ui.thinkingBlock.classList.toggle("is-on", on);
+    ui.thinkingHint.textContent = on
+      ? "Sent as the provider's low / medium / high thinking budget. Gemini 2.5 maps these to about 1k / 8k / 24k tokens."
+      : "Off means the provider's default thinking behaviour. Turn it on only for reasoning-capable models.";
+    if (!on) ui.thinkingHint.textContent += " Some newer models (Gemini 3+) always think.";
+  }
+
   function readForm() {
     return {
       provider: isProvider(ui.providerSelect.value) ? ui.providerSelect.value : "custom",
@@ -1112,7 +1189,9 @@
       apiKey: ui.apiKeyInput.value.trim(),
       model: ui.modelSelect.value || "",
       maxToolCalls: clampInt(ui.maxToolCallsInput.value, 1, 200, DEFAULTS.maxToolCalls),
-      sessionOnlyKey: !!ui.sessionOnlyInput.checked
+      sessionOnlyKey: !!ui.sessionOnlyInput.checked,
+      thinking: !!ui.thinkingInput.checked,
+      thinkingLevel: clampInt(ui.thinkingLevelInput.value, 1, 3, DEFAULTS.thinkingLevel)
     };
   }
 
@@ -2089,7 +2168,7 @@
   // ---------------------------------------------------------------------------
 
   window.SandboxelsAI = {
-    version: "0.5.1",
+    version: VERSION,
     name: ASSISTANT_NAME,
     open: openPanel,
     close: closePanel,
@@ -2383,6 +2462,20 @@
     ".sbai-check { display: flex; align-items: flex-start; gap: 8px; margin: 4px 0 4px; cursor: pointer; }",
     ".sbai-check input { width: 18px; height: 18px; margin: 1px 0 0; accent-color: #e6c66a; flex: none; }",
     ".sbai-check span { font-size: 17px; color: #d0d0d0; line-height: 1.15; }",
+    ".sbai-range-value { color: #e6c66a; font-weight: normal; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; }",
+    ".sbai-range {",
+    "  -webkit-appearance: none; appearance: none;",
+    "  height: 26px !important; padding: 0 !important; border: 0 !important;",
+    "  background: transparent !important; accent-color: #e6c66a; cursor: pointer;",
+    "}",
+    ".sbai-range:disabled { opacity: .4; cursor: default; }",
+    ".sbai-range::-webkit-slider-runnable-track { height: 8px; background: #222; border: 2px solid #555; }",
+    ".sbai-range::-webkit-slider-thumb {",
+    "  -webkit-appearance: none; appearance: none; width: 18px; height: 18px; margin-top: -7px;",
+    "  background: #e6c66a; border: 2px solid #000; box-shadow: 0 0 8px rgba(230,198,106,.4);",
+    "}",
+    ".sbai-range::-moz-range-track { height: 8px; background: #222; border: 2px solid #555; }",
+    ".sbai-range::-moz-range-thumb { width: 14px; height: 14px; background: #e6c66a; border: 2px solid #000; border-radius: 0; }",
     ".sbai-hint { margin: 4px 0 0; font-size: 15px; line-height: 1.2; color: #8a8a8a; }",
     ".sbai-hint[data-kind='ok'] { color: #8fe08f; }",
     ".sbai-hint[data-kind='warn'] { color: #e8c27a; }",
@@ -2481,6 +2574,19 @@
     "      </div>",
     '      <p class="sbai-hint" data-role="model-status" role="status"></p>',
 
+    '      <div data-role="thinking-block">',
+    '        <div class="sbai-h3">Thinking</div>',
+    '        <label class="sbai-check">',
+    '          <input type="checkbox" data-setting="thinking">',
+    "          <span>Enable extended thinking</span>",
+    "        </label>",
+    '        <label class="sbai-field">',
+    '          <span>Thinking capacity <b class="sbai-range-value" data-role="thinking-value"></b></span>',
+    '          <input class="sbai-range" type="range" min="1" max="3" step="1" data-setting="thinkingLevel" aria-label="Thinking capacity">',
+    "        </label>",
+    '        <p class="sbai-hint" data-role="thinking-hint"></p>',
+    "      </div>",
+
     '      <div class="sbai-h3">Agent</div>',
     '      <label class="sbai-field">',
     "        <span>Max tool calls per request</span>",
@@ -2495,6 +2601,7 @@
     "      </div>",
 
     '      <p class="sbai-hint" style="margin-top:12px">Your key goes straight from this browser to the base URL above. It never touches the mod author.</p>',
+    '      <p class="sbai-hint" data-role="version"></p>',
     '      <p class="sbai-credit">Sandboxels by <a href="https://sandboxels.r74n.com/" target="_blank" rel="noopener">R74n</a> · unofficial mod</p>',
     "    </div>",
     "  </div>",
