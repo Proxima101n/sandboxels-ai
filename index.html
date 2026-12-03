@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sandboxels-ai mod files</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; padding:32px 20px; background:#0d0f12; color:#e8e8e8;
+         font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  main { max-width:720px; margin:0 auto; }
+  h1 { font-size:1.6rem; margin:0 0 .25rem; }
+  p { color:#a9b0b8; }
+  code { background:#1a1e24; padding:2px 6px; border-radius:5px; color:#9ad; }
+  a { color:#7cc4ff; }
+  .card { background:#14181d; border:1px solid #232a32; border-radius:12px;
+          padding:18px 20px; margin:18px 0; }
+  ol { padding-left:1.25rem; }
+  li { margin:.4rem 0; }
+  .url { word-break:break-all; }
+  .tag { display:inline-block; font-size:.72rem; letter-spacing:.06em; text-transform:uppercase;
+         color:#8fd6a8; border:1px solid #2d5a3d; border-radius:99px; padding:2px 8px;
+         vertical-align:middle; margin-left:6px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>sandboxels-ai</h1>
+  <p>An AI build assistant mod for <a href="https://sandboxels.r74n.com/">Sandboxels</a> by R74n.</p>
+
+  <div class="card">
+    <h2>Load the mod <span class="tag">step 5</span></h2>
+    <ol>
+      <li>Open <a href="https://sandboxels.r74n.com/">Sandboxels</a>.</li>
+      <li>Click <strong>Mods</strong> to open the Mod Manager.</li>
+      <li>Paste this URL: <code class="url" id="mod-url"></code></li>
+      <li>Add it, close the manager, and refresh the page.</li>
+    </ol>
+    <p>Tap the pixel <strong>AI</strong> button to open the chat. <strong>Drag the button itself</strong> to move it, or drag the <strong>small bar at the top of the window</strong> to move the window; double-click that bar to snap it back.</p>
+    <p>The connection chip under the title shows <em>connect</em>, <em>ready</em>, or <em>online</em>. Tap it to open Settings: provider, base URL, API key, then <strong>Refresh</strong> to load models.</p>
+    <p>The AI is now connected: it can list real elements and build with place, line, fill, erase, inspect, stats, wait, pause/play and clear.</p>
+  </div>
+
+  <div class="card">
+    <h2>Test mod</h2>
+    <p>Just checking that mods load? Use <a href="hello.js">hello.js</a> — a tiny popup.</p>
+  </div>
+
+  <p>Files: <a href="sandboxels-ai.js">sandboxels-ai.js</a> &middot; <a href="hello.js">hello.js</a></p>
+</main>
+<script>
+  document.getElementById("mod-url").textContent = location.origin + "/sandboxels-ai.js";
+</script>
+</body>
+</html>
